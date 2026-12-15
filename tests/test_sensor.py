@@ -147,3 +147,62 @@ async def test_upcoming_sensor_no_streams(
     assert state is not None
     assert state.state == "0"
     assert state.attributes["event_0_title"] == ""
+
+
+async def test_restarted_broadcast_leaves_no_stale_streams(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Broadcasts that never went live are dropped once their window passes.
+
+    A streamer who restarts a failed broadcast leaves the old one listed as
+    upcoming on the channel page. Only the broadcast that went live should
+    show in the upcoming sensor and the calendar.
+    """
+    now = datetime.now(timezone.utc)
+    dead = make_stream(
+        video_id="dead",
+        title="Same Title",
+        channel="TestChannel",
+        scheduled_start=now - timedelta(minutes=25),
+    )
+    live = make_stream(
+        video_id="live",
+        title="Same Title",
+        channel="TestChannel",
+        scheduled_start=now - timedelta(minutes=20),
+        live=True,
+    )
+
+    mock_config_entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.youtube_live.coordinator.get_upcoming_streams",
+        return_value=[dead, live],
+    ), patch(
+        "custom_components.youtube_live.coordinator.is_stream_live",
+        side_effect=lambda vid: StreamLiveStatus(is_live=vid == "live"),
+    ):
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.youtube_live_test_group_upcoming")
+    assert state.state == "1"
+    assert state.attributes["event_0_video_id"] == "live"
+
+    calendar = hass.states.get("calendar.youtube_live_test_group")
+    assert calendar.attributes["description"] == live.url
+
+    entity_id = "calendar.youtube_live_test_group"
+    events = await hass.services.async_call(
+        "calendar",
+        "get_events",
+        {
+            "entity_id": entity_id,
+            "start_date_time": (now - timedelta(hours=1)).isoformat(),
+            "end_date_time": (now + timedelta(hours=1)).isoformat(),
+        },
+        blocking=True,
+        return_response=True,
+    )
+    assert [e["description"] for e in events[entity_id]["events"]] == [live.url]

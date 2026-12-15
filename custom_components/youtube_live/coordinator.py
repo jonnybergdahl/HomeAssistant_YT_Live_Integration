@@ -289,17 +289,39 @@ class YouTubeLiveCoordinator(DataUpdateCoordinator[YouTubeLiveCoordinatorData]):
         This is the single source of truth for "which streams exist": every
         upcoming/known stream, plus any stream that is still live but has
         dropped out of the scraper's list (recovered from stream_metadata).
+
+        A stream that passed its active window without ever going live is
+        left out. YouTube keeps listing such broadcasts as upcoming (e.g.
+        when a streamer restarts a failed broadcast and leaves the old one
+        behind), and without an observed end they would otherwise linger as
+        default-length events next to the stream that actually went live.
         """
         if not self.data:
             return []
-        streams = list(self.data.streams)
-        known = {s.video_id for s in streams}
+        now = dt_util.utcnow()
+        streams = [s for s in self.data.streams if not self._is_no_show(s, now)]
+        known = {s.video_id for s in self.data.streams}
         for video_id, status in self.data.statuses.items():
             if status.is_live and video_id not in known:
                 meta = self.data.stream_metadata.get(video_id)
                 if meta is not None:
                     streams.append(meta)
         return streams
+
+    def _is_no_show(self, stream: UpcomingStream, now: datetime) -> bool:
+        """Return whether a stream passed its active window without going live.
+
+        Covers streams that were polled and marked ended while never live,
+        and streams that were never polled at all (e.g. after a restart once
+        their window had passed). A stream the channel page lists as live is
+        never a no-show, so a late start still shows up.
+        """
+        if stream.live:
+            return False
+        status = self.data.statuses.get(stream.video_id) if self.data else None
+        if status and (status.is_live or status.was_live):
+            return False
+        return now > stream.scheduled_start + timedelta(minutes=ACTIVE_WINDOW_MINUTES)
 
     def stream_end_time(self, stream: UpcomingStream) -> datetime:
         """Return the effective end time for a stream.

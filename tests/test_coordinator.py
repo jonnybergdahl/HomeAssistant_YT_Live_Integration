@@ -409,3 +409,47 @@ async def test_stream_end_time_never_before_start(
     end = coordinator.stream_end_time(stream)
     assert end > stream.scheduled_start
     assert end == stream.scheduled_start + timedelta(hours=DEFAULT_STREAM_DURATION_HOURS)
+
+
+async def test_no_show_reappears_when_it_goes_live_late(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """A stream past its window is hidden until the channel lists it as live."""
+    now = datetime.now(timezone.utc)
+    late = make_stream(
+        video_id="late",
+        title="Late Stream",
+        scheduled_start=now - timedelta(minutes=30),
+    )
+    mock_config_entry.add_to_hass(hass)
+    coordinator = YouTubeLiveCoordinator(hass, mock_config_entry)
+
+    with patch(
+        "custom_components.youtube_live.coordinator.get_upcoming_streams",
+        return_value=[late],
+    ), patch(
+        "custom_components.youtube_live.coordinator.is_stream_live",
+        return_value=StreamLiveStatus(is_live=False),
+    ):
+        await coordinator.async_refresh()
+
+    assert coordinator.relevant_streams() == []
+
+    late_live = make_stream(
+        video_id="late",
+        title="Late Stream",
+        scheduled_start=now - timedelta(minutes=30),
+        live=True,
+    )
+    coordinator._last_calendar_update = None
+    with patch(
+        "custom_components.youtube_live.coordinator.get_upcoming_streams",
+        return_value=[late_live],
+    ), patch(
+        "custom_components.youtube_live.coordinator.is_stream_live",
+        return_value=StreamLiveStatus(is_live=True),
+    ):
+        await coordinator.async_refresh()
+
+    assert [s.video_id for s in coordinator.relevant_streams()] == ["late"]
